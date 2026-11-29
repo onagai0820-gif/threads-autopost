@@ -2,10 +2,10 @@ name: daily-post
 
 on:
   # 起こし方は2つ。どちらで起きても、post.py が「今の時間帯の枠が、今日まだ出ていないか」を見て判断するので二重には出ない。
-  # ① 外の目覚まし（cron-job.org）が毎日 17:05/17:35/20:05/20:35（セブ）に「Run workflow」を押す ← メイン（11/18〜）
+  # ① 外の目覚まし（cron-job.org）が毎日 12:05/12:35/17:05/17:35/20:05/20:35（セブ）に「Run workflow」を押す ← メイン（11/18〜）
   # ② GitHub の予約（予備）。このリポジトリではほとんど動かない（11/16〜17 は2日で2回、しかも時間外）
   schedule:
-    - cron: "7,37 9-15 * * *"   # 09:07〜15:37 UTC ＝ 17:07〜23:37 セブ（予備）
+    - cron: "7,37 4-15 * * *"   # 04:07〜15:37 UTC ＝ 12:07〜23:37 セブ（予備）
   workflow_dispatch:
     inputs:
       slot:
@@ -53,5 +53,27 @@ jobs:
           git config user.email "autopost-bot@users.noreply.github.com"
           git add queue.json
           git diff --cached --quiet || git commit -m "posted: $(TZ=Asia/Manila date +%Y-%m-%dT%H:%M)"
+          git pull --rebase
+          git push
+      - name: Refresh token if older than 6 days
+        # GitHub の予約（refresh.yml）は遅れたり動かなかったりするので、毎日動く投稿の回のついでに取りかえる（11/29〜）
+        env:
+          TOKEN_KEY: ${{ secrets.TOKEN_KEY }}
+          FALLBACK: ${{ secrets.THREADS_ACCESS_TOKEN }}
+        run: |
+          OLD=$(python -c "import json,datetime as d;r=json.load(open('token_status.json'))['refreshed_at'];print(1 if (d.datetime.now()-d.datetime.fromisoformat(r)).days>=6 else 0)" 2>/dev/null || echo 1)
+          if [ "$OLD" != "1" ] || [ -z "$TOKEN_KEY" ]; then echo "取りかえ不要"; exit 0; fi
+          T=""
+          if [ -f token.enc ]; then
+            T=$(openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -a -A -pass env:TOKEN_KEY -in token.enc 2>/dev/null) || T=""
+          fi
+          if [ -z "$T" ]; then T="$FALLBACK"; fi
+          echo "::add-mask::$T"
+          NEW="$RUNNER_TEMP/new_token"
+          THREADS_ACCESS_TOKEN="$T" python refresh_token.py "$NEW"
+          openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -md sha256 -salt -a -A -pass env:TOKEN_KEY -in "$NEW" -out token.enc
+          rm -f "$NEW"
+          git add token.enc token_status.json
+          git diff --cached --quiet || git commit -m "token refreshed: $(TZ=Asia/Manila date +%Y-%m-%d)"
           git pull --rebase
           git push
